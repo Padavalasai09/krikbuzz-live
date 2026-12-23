@@ -64,3 +64,12 @@ test('websocket reconnect replays missed balls in ascending sequence order',asyn
   await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('timed out waiting for replay')),3000);socket.on('message',data=>{const message=JSON.parse(data.toString());if(message.type==='ball')received.push(message.seq);});socket.on('open',()=>setTimeout(()=>{clearTimeout(timer);socket.close();resolve();},50));socket.on('error',reject);});
   assert.deepEqual(received,app.db.balls.filter(ball=>ball.seq>2).map(ball=>ball.seq));
 });
+test('one simulated ball fans out to 50 clients in under one second',async()=>{
+  const since=app.db.nextSeq-1,clients=Array.from({length:50},()=>new WebSocket(`ws://127.0.0.1:${app.server.address().port}/ws?matchId=demo&since=${since}`));
+  try {
+    await Promise.all(clients.map(socket=>new Promise((resolve,reject)=>{socket.once('open',resolve);socket.once('error',reject);} )));
+    const deliveries=clients.map(socket=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('ball fan-out exceeded one second')),1000);socket.on('message',data=>{const message=JSON.parse(data.toString());if(message.type==='ball'){clearTimeout(timer);resolve(message.seq);}});}));
+    const result=await request('/api/matches/demo/simulate',{method:'POST',token:admin.token,body:{runs:2,wicket:false}});assert.equal(result.status,201);
+    const sequences=await Promise.all(deliveries);assert.ok(sequences.every(seq=>seq===result.data.ball.seq));
+  } finally {for(const socket of clients)socket.close();}
+});
