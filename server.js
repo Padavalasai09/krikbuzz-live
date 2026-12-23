@@ -16,7 +16,7 @@ function loadLocalEnv(file) {
 }
 loadLocalEnv(path.join(__dirname,'.env'));
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(process.env.PORT || 3001);
 const STORE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
 const SECRET = process.env.JWT_SECRET || 'dev-only-change-this-secret';
 const GEMINI_KEY = process.env.GEMINI_API_KEY;

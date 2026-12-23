@@ -9,7 +9,7 @@ npm install
 npm start
 ```
 
-Open `http://localhost:3000`. The simulator emits a delivery every three seconds. Data is atomically persisted to `data.json` by default. Copy `.env.example` to `.env` and set your server-side values; the app loads `.env` on startup, and explicit process environment variables take precedence.
+Open `http://localhost:3001`. The simulator emits a delivery every three seconds. Data is atomically persisted to `data.json` by default. Copy `.env.example` to `.env` and set your server-side values; the app loads `.env` on startup, and explicit process environment variables take precedence.
 
 ## Configuration
 
