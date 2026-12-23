@@ -14,7 +14,7 @@ async function request(route,{method='GET',token,body}={}) {
 }
 before(async()=>{
   tempDir=fs.mkdtempSync(path.join(os.tmpdir(),'krikbuzz-test-'));
-  process.env.DATA_FILE=path.join(tempDir,'data.json');process.env.JWT_SECRET='test-secret-only';process.env.ADMIN_EMAIL='admin@example.test';
+  process.env.DATA_FILE=path.join(tempDir,'data.json');process.env.JWT_SECRET='test-secret-only';process.env.ADMIN_EMAIL='admin@example.test';process.env.GEMINI_API_KEY='';
   app=require('../server');app.db.users=[];app.db.balls=[];app.db.predictions=[];app.db.chat=[];app.db.nextSeq=1;
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));base=`http://127.0.0.1:${app.server.address().port}`;
   const f=await request('/api/auth/signup',{method:'POST',body:{name:'Fan One',email:'fan@example.test',password:'fan-password-123'}});

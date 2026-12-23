@@ -9,7 +9,7 @@ npm install
 npm start
 ```
 
-Open `http://localhost:3000`. The simulator emits a delivery every two seconds. Data is atomically persisted to `data.json` by default. To use AI, configure the values below in your shell or hosting provider environment (Node does not load `.env` automatically).
+Open `http://localhost:3000`. The simulator emits a delivery every three seconds. Data is atomically persisted to `data.json` by default. Copy `.env.example` to `.env` and set your server-side values; the app loads `.env` on startup, and explicit process environment variables take precedence.
 
 ## Configuration
 
@@ -20,9 +20,9 @@ Open `http://localhost:3000`. The simulator emits a delivery every two seconds. 
 | `JWT_SECRET` | Signing secret; set a long random value outside local development |
 | `ADMIN_EMAIL` | Email address granted the admin role at signup; set before creating that account |
 | `GEMINI_API_KEY` | Enables Gemini-backed ball commentary, match Q&A and chat moderation |
-| `GEMINI_MODEL` | Gemini model id (default `gemini-2.5-flash`) |
+| `GEMINI_MODEL` | Gemini model id (default `gemini-3.5-flash-lite`) |
 
-When no Gemini key is configured, ball commentary and Q&A use deterministic data-backed fallbacks and chat uses a keyword fallback. For the AI requirements in the brief, configure a valid key. Commentary runs asynchronously after ball publication, so model latency does not delay the feed. Q&A passes only stored match facts and rejects generated answers containing unsupported numbers or player/team names. Moderation returns HTTP 422 for blocked messages.
+When no Gemini key is configured or Gemini quota is exhausted, ball commentary and Q&A use deterministic data-backed fallbacks and chat uses a keyword fallback. For the AI requirements in the brief, configure a key with available quota. Commentary runs asynchronously after ball publication, so model latency does not delay the feed. Q&A passes only stored match facts and rejects generated answers containing unsupported numbers or player/team names. Moderation returns HTTP 422 for blocked messages.
 
 ## Contract
 

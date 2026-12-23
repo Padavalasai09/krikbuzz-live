@@ -6,11 +6,22 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { WebSocketServer, WebSocket } = require('ws');
 
+function loadLocalEnv(file) {
+  if(!fs.existsSync(file))return;
+  for(const line of fs.readFileSync(file,'utf8').split(/\r?\n/)){
+    const match=line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/i);if(!match||process.env[match[1]]!==undefined)continue;
+    let value=match[2];if((value.startsWith('"')&&value.endsWith('"'))||(value.startsWith("'")&&value.endsWith("'")))value=value.slice(1,-1);
+    process.env[match[1]]=value;
+  }
+}
+loadLocalEnv(path.join(__dirname,'.env'));
+
 const PORT = Number(process.env.PORT || 3000);
 const STORE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
 const SECRET = process.env.JWT_SECRET || 'dev-only-change-this-secret';
 const GEMINI_KEY = process.env.GEMINI_API_KEY;
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+let geminiBlockedUntil=0;
 const MIME = { '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.json':'application/json; charset=utf-8', '.svg':'image/svg+xml' };
 const initial = () => ({ users:[], balls:[], predictions:[], chat:[], nextSeq:1, match:{ id:'demo',status:'live',home:'India',away:'Australia',venue:'Wankhede Stadium, Mumbai',format:'T20',innings:1,batting:'India',bowling:'Australia',target:null } });
 let db=initial();
@@ -30,6 +41,7 @@ function persist() {
 }
 
 const clients=new Set();
+let commentaryQueue=Promise.resolve();
 const json=(res,status,value)=>{res.writeHead(status,{'content-type':'application/json; charset=utf-8','access-control-allow-origin':'*','access-control-allow-headers':'content-type,authorization','access-control-allow-methods':'GET,POST,OPTIONS'});res.end(JSON.stringify(value));};
 function body(req) { return new Promise((resolve,reject)=>{let data='';req.on('data',chunk=>{data+=chunk;if(data.length>100_000){reject(Object.assign(new Error('Request too large'),{status:413}));req.destroy();}});req.on('end',()=>{try{resolve(data?JSON.parse(data):{});}catch{reject(Object.assign(new Error('Invalid JSON'),{status:400}));}});req.on('error',reject);}); }
 function tokenFor(user) { const payload=Buffer.from(JSON.stringify({sub:user.id,exp:Date.now()+7*864e5})).toString('base64url');return `${payload}.${crypto.createHmac('sha256',SECRET).update(payload).digest('base64url')}`; }
@@ -59,21 +71,25 @@ function fallbackCommentary(ball) {
   if(ball.totalRuns===0)return `Dot ball. ${ball.bowler} keeps the pressure on.`;
   return `${ball.batter} takes ${ball.totalRuns} ${ball.totalRuns===1?'run':'runs'}; ${ball.bowler} continues the over.`;
 }
-async function gemini(prompt,{temperature=0.2,maxOutputTokens=120}={}) {
+async function gemini(prompt,{temperature=0.2,maxOutputTokens=120,timeoutMs=10_000}={}) {
   if(!GEMINI_KEY)return null;
-  const response=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`,{
-    method:'POST',headers:{'content-type':'application/json'},signal:AbortSignal.timeout(3500),
+  if(Date.now()<geminiBlockedUntil)return null;
+  const response=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`,{
+    method:'POST',headers:{'content-type':'application/json','x-goog-api-key':GEMINI_KEY},signal:AbortSignal.timeout(timeoutMs),
     body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{temperature,maxOutputTokens}})
   });
-  if(!response.ok)throw new Error(`Gemini returned HTTP ${response.status}`);
+  if(!response.ok){const detail=await response.json().catch(()=>null);if(response.status===429)geminiBlockedUntil=Date.now()+30_000;const message=String(detail?.error?.message||'').slice(0,180);throw new Error(`Gemini returned HTTP ${response.status}${message?`: ${message}`:''}`);}
   const payload=await response.json();return payload.candidates?.[0]?.content?.parts?.map(part=>part.text||'').join('').trim()||null;
 }
-async function generateAiCommentary(ball) {
+function generateAiCommentary(ball) {
   if(!GEMINI_KEY)return;
-  const data={innings:ball.innings,over:ball.over,ball:ball.ball,batter:ball.batter,bowler:ball.bowler,runs:ball.runs,totalRuns:ball.totalRuns,wicket:ball.wicket,dismissal:ball.dismissal,extras:ball.extras};
-  try { const line=await gemini(`Write one lively, concise cricket commentary line using ONLY this delivery data. Never add statistics, players, events or context not present in the data. Return only the line. Data: ${JSON.stringify(data)}`,{maxOutputTokens:70});
-    if(line){ball.commentary=line.replace(/[\r\n]+/g,' ').slice(0,240);await persist();publish({type:'commentary',matchId:ball.matchId,seq:ball.seq,commentary:ball.commentary});}
-  } catch(error) { console.error('AI commentary fallback:',error.message); }
+  commentaryQueue=commentaryQueue.catch(()=>{}).then(async()=>{
+    const data={innings:ball.innings,over:ball.over,ball:ball.ball,batter:ball.batter,bowler:ball.bowler,runs:ball.runs,totalRuns:ball.totalRuns,wicket:ball.wicket,dismissal:ball.dismissal,extras:ball.extras};
+    try { const line=await gemini(`Write one lively, concise cricket commentary line using ONLY this delivery data. Never add statistics, players, events or context not present in the data. Return only the line. Data: ${JSON.stringify(data)}`,{maxOutputTokens:70,timeoutMs:12_000});
+      if(line){ball.commentary=line.replace(/[\r\n]+/g,' ').slice(0,240);await persist();publish({type:'commentary',matchId:ball.matchId,seq:ball.seq,commentary:ball.commentary});}
+    } catch(error) { console.error('AI commentary fallback:',error.message); }
+  });
+  return commentaryQueue;
 }
 function emitBall(input={}) {
   const previous=db.balls.at(-1);let over=previous?.over||1,ball=previous?.ball||0;
@@ -112,9 +128,9 @@ function groundedAiAnswer(answer,facts) {
   const numeric=[...answer.matchAll(/\b\d+(?:\.\d+)?\b/g)].map(match=>match[0]);
   const allowed=new Set([facts.match.runs,facts.match.wickets,facts.match.legalBalls,facts.match.overs,facts.match.runRate,...facts.batters.map(item=>item.runs),...facts.lastBalls.flatMap(item=>[item.over,item.ball,item.runs,item.totalRuns])].map(String));
   if(numeric.some(value=>!allowed.has(value)))return false;
-  const knownNames=[facts.match.batting,facts.match.bowling,...facts.batters.map(item=>item.name),...facts.lastBalls.flatMap(item=>[item.batter,item.bowler])];
+  const knownNames=[facts.match.batting,facts.match.bowling,...facts.batters.map(item=>item.name),...facts.lastBalls.flatMap(item=>[item.batter,item.bowler])].map(name=>name.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu,' ').split(/\s+/).filter(Boolean));
   const properNames=[...answer.matchAll(/\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\b/g)].map(match=>match[0]);
-  return properNames.every(name=>knownNames.some(known=>known.toLowerCase()===name.toLowerCase())||['The','Stored','Ball','I','This'].includes(name));
+  return properNames.every(name=>knownNames.some(words=>words.includes(name.toLowerCase()))||['The','Stored','Ball','I','This'].includes(name));
 }
 async function answerQuestion(question) {
   const facts=matchFacts(question),fallback=deterministicAnswer(question,facts);if(!GEMINI_KEY)return fallback;
@@ -205,7 +221,8 @@ wss.on('connection',(ws,req,url)=>{
 });
 
 function start({simulate=true}={}) {
-  if(simulate){if(!db.balls.length)for(let index=0;index<12;index++)emitBall();setInterval(()=>emitBall(),2000).unref();}
+  if(GEMINI_KEY)console.log(`Gemini AI enabled with model ${GEMINI_MODEL}`);
+  if(simulate){if(!db.balls.length)emitBall();setInterval(()=>emitBall(),3000).unref();}
   server.listen(PORT,()=>console.log(`Krikbuzz Live listening on http://localhost:${PORT}`));return server;
 }
 if(require.main===module)start();
