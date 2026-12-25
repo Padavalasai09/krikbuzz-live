@@ -17,7 +17,7 @@ function loadLocalEnv(file) {
 loadLocalEnv(path.join(__dirname,'.env'));
 
 const PORT = Number(process.env.PORT || 3001);
-const STORE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
+const STORE = process.env.DATA_FILE || (process.env.VERCEL ? path.join('/tmp', 'krikbuzz-live.json') : path.join(__dirname, 'data.json'));
 const SECRET = process.env.JWT_SECRET || 'dev-only-change-this-secret';
 const GEMINI_KEY = process.env.GEMINI_API_KEY;
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
@@ -211,7 +211,7 @@ const server=http.createServer((req,res)=>{
   fs.readFile(file,(error,data)=>{if(error){res.writeHead(error.code==='ENOENT'?404:500);return res.end('Not found');}res.writeHead(200,{'content-type':MIME[path.extname(file)]||'application/octet-stream','cache-control':'no-cache'});res.end(data);});
 });
 const wss=new WebSocketServer({noServer:true});
-server.on('upgrade',(req,socket,head)=>{let url;try{url=new URL(req.url,`http://${req.headers.host}`);}catch{return socket.destroy();}if(url.pathname!=='/ws')return socket.destroy();wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws,req,url));});
+server.on('upgrade',(req,socket,head)=>{let url;try{url=new URL(req.url,`http://${req.headers.host}`);}catch{return socket.destroy();}if(url.pathname!=='/ws'&&url.pathname!=='/api/ws')return socket.destroy();wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws,req,url));});
 wss.on('connection',(ws,req,url)=>{
   ws.matchId=url.searchParams.get('matchId')||'demo';
   if(ws.matchId!=='demo'){ws.close(1008,'Unknown match');return;}
