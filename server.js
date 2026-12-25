@@ -32,7 +32,7 @@ let db=initial();
 try { if (!DATABASE_URL&&fs.existsSync(STORE)) db={...initial(),...JSON.parse(fs.readFileSync(STORE,'utf8'))}; }
 catch (error) { console.error(`Could not read ${STORE}:`,error.message); }
 
-const pool=DATABASE_URL?new Pool({connectionString:DATABASE_URL,ssl:process.env.PGSSLMODE==='disable'?false:{rejectUnauthorized:false},max:Number(process.env.PGPOOL_MAX||(process.env.VERCEL?1:5)),connectionTimeoutMillis:8_000,idleTimeoutMillis:30_000}):null;
+const pool=DATABASE_URL?new Pool({connectionString:DATABASE_URL,ssl:process.env.PGSSLMODE==='disable'?false:{rejectUnauthorized:false},max:Number(process.env.PGPOOL_MAX||(process.env.VERCEL?1:5)),connectionTimeoutMillis:8_000,idleTimeoutMillis:Number(process.env.PGPOOL_IDLE_TIMEOUT_MS||(process.env.VERCEL?1_000:30_000))}):null;
 let storeReady=null,storeBaseline=null;
 const clone=value=>JSON.parse(JSON.stringify(value));
 function mergeById(current,baseline,next) {
@@ -229,10 +229,25 @@ async function moderateMessage(message) {
   catch(error) { console.error('AI moderation fallback:',error.message);return /(?:\b(?:fuck|shit|bitch|cunt|bastard|asshole|idiot|moron)\b|\b(?:kill|rape)\s+(?:yourself|them)\b)/i.test(message); }
 }
 
+async function getBalls(since) {
+  const latest=db.balls.at(-1);
+  if(!latest||Date.now()-Date.parse(latest.createdAt)>=3000){
+    let shouldEmit=true;
+    if(redisPublisher?.isReady)shouldEmit=!!(await redisPublisher.set('krikbuzz:demo-simulator-leader',INSTANCE_ID,{NX:true,PX:2800}));
+    if(shouldEmit)emitBall();
+  }
+  return db.balls.filter(ball=>ball.seq>since);
+}
+
 async function api(req,res,url) {
-  await refreshStore();await initializeRedis();
   const route=url.pathname;if(req.method==='OPTIONS')return json(res,204,{});
+  await refreshStore();await initializeRedis();
   if(route==='/api/health'&&req.method==='GET')return json(res,200,{status:'ok'});
+  if(route==='/api/bootstrap'&&req.method==='GET'){
+    const parsed=Number(url.searchParams.get('since')||0),since=Number.isFinite(parsed)?Math.max(0,parsed):0;
+    const balls=await getBalls(since);
+    return json(res,200,{match:{...db.match,...score(),inningsSummaries:db.inningsSummaries},balls,messages:db.chat.filter(item=>item.matchId==='demo').slice(-100)});
+  }
   if(route==='/api/auth/signup'&&req.method==='POST'){
     const input=await body(req),email=String(input.email||'').trim().toLowerCase(),name=String(input.name||'').trim(),password=String(input.password||'');
     if(!/^\S+@\S+\.\S+$/.test(email)||!name||name.length>60)return json(res,400,{error:'A valid email and name (1–60 characters) are required'});
@@ -253,13 +268,7 @@ async function api(req,res,url) {
   const [ ,id,action='']=matchRoute;if(id!=='demo')return json(res,404,{error:'Match not found'});
   if(action==='balls'&&req.method==='GET'){
     const parsed=Number(url.searchParams.get('since')||0),since=Number.isFinite(parsed)?Math.max(0,parsed):0;
-    const latest=db.balls.at(-1);
-    if(!latest||Date.now()-Date.parse(latest.createdAt)>=3000){
-      let shouldEmit=true;
-      if(redisPublisher?.isReady)shouldEmit=!!(await redisPublisher.set('krikbuzz:demo-simulator-leader',INSTANCE_ID,{NX:true,PX:2800}));
-      if(shouldEmit)emitBall();
-    }
-    return json(res,200,{balls:db.balls.filter(ball=>ball.seq>since)});
+    return json(res,200,{balls:await getBalls(since)});
   }
   if(action==='chat'&&req.method==='GET')return json(res,200,{messages:db.chat.filter(item=>item.matchId===id).slice(-100)});
   if(action==='predictions'&&req.method==='POST'){

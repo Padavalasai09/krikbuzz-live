@@ -50,6 +50,12 @@ test('feed replay returns every delivery after the requested sequence',async()=>
   const feed=await request('/api/matches/demo/balls?since=2');assert.ok(feed.data.balls.length>=5);assert.ok(feed.data.balls.every(ball=>ball.seq>2));
   assert.deepEqual(feed.data.balls.map(ball=>ball.seq),[...feed.data.balls.map(ball=>ball.seq)].sort((a,b)=>a-b));
 });
+test('bootstrap returns the initial match view in one response',async()=>{
+  const snapshot=await request('/api/bootstrap?since=2');
+  assert.equal(snapshot.status,200);assert.equal(snapshot.data.match.id,'demo');
+  assert.ok(Array.isArray(snapshot.data.balls));assert.ok(snapshot.data.balls.every(ball=>ball.seq>2));
+  assert.ok(Array.isArray(snapshot.data.messages));
+});
 test('wide deliveries do not count as legal balls or skip the next ball number',async()=>{
   const before=(await request('/api/matches')).data[0].legalBalls;
   const wide=await request('/api/matches/demo/simulate',{method:'POST',token:admin.token,body:{wide:true,runs:0,wicket:false}});assert.equal(wide.status,201);
