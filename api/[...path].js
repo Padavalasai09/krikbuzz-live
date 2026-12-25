@@ -1,7 +1,6 @@
 'use strict';
 
-// Vercel's file-based function route handles one API path segment here
-// (for example /api/health and /api/matches).
+// Keep API routes in one Vercel function so they share one module-scoped DB pool.
 const { server } = require('../server');
 
 module.exports = function handler(req, res) {
