@@ -32,7 +32,7 @@ let db=initial();
 try { if (!DATABASE_URL&&fs.existsSync(STORE)) db={...initial(),...JSON.parse(fs.readFileSync(STORE,'utf8'))}; }
 catch (error) { console.error(`Could not read ${STORE}:`,error.message); }
 
-const pool=DATABASE_URL?new Pool({connectionString:DATABASE_URL,ssl:process.env.PGSSLMODE==='disable'?false:{rejectUnauthorized:false},max:Number(process.env.PGPOOL_MAX||5),connectionTimeoutMillis:8_000,idleTimeoutMillis:30_000}):null;
+const pool=DATABASE_URL?new Pool({connectionString:DATABASE_URL,ssl:process.env.PGSSLMODE==='disable'?false:{rejectUnauthorized:false},max:Number(process.env.PGPOOL_MAX||(process.env.VERCEL?1:5)),connectionTimeoutMillis:8_000,idleTimeoutMillis:30_000}):null;
 let storeReady=null,storeBaseline=null;
 const clone=value=>JSON.parse(JSON.stringify(value));
 function mergeById(current,baseline,next) {
