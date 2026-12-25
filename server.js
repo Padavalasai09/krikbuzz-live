@@ -252,6 +252,12 @@ async function api(req,res,url) {
   const [ ,id,action='']=matchRoute;if(id!=='demo')return json(res,404,{error:'Match not found'});
   if(action==='balls'&&req.method==='GET'){
     const parsed=Number(url.searchParams.get('since')||0),since=Number.isFinite(parsed)?Math.max(0,parsed):0;
+    const latest=db.balls.at(-1);
+    if(!latest||Date.now()-Date.parse(latest.createdAt)>=3000){
+      let shouldEmit=true;
+      if(redisPublisher?.isReady)shouldEmit=!!(await redisPublisher.set('krikbuzz:demo-simulator-leader',INSTANCE_ID,{NX:true,PX:2800}));
+      if(shouldEmit)emitBall();
+    }
     return json(res,200,{balls:db.balls.filter(ball=>ball.seq>since)});
   }
   if(action==='chat'&&req.method==='GET')return json(res,200,{messages:db.chat.filter(item=>item.matchId===id).slice(-100)});
