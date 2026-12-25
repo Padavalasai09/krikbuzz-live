@@ -1,5 +1,9 @@
 'use strict';
 
-// Vercel serves this exported Node HTTP server as the catch-all /api/* function.
-// Keeping the existing server instance preserves the app's REST and WebSocket handlers.
-module.exports = require('../server').server;
+// Vercel invokes this function for the app's REST endpoints. Reuse the existing
+// Node HTTP request listener so the API routes stay identical to local hosting.
+const { server } = require('../server');
+
+module.exports = function handler(req, res) {
+  server.emit('request', req, res);
+};
