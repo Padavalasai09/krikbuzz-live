@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const { WebSocketServer, WebSocket } = require('ws');
 const { Pool } = require('pg');
 const { createClient } = require('redis');
+const { waitUntil } = process.env.VERCEL ? require('@vercel/functions') : {};
 
 function loadLocalEnv(file) {
   if(!fs.existsSync(file))return;
@@ -108,6 +109,7 @@ const clients=new Set();
 let commentaryQueue=Promise.resolve();
 const INSTANCE_ID=crypto.randomUUID();
 let redisPublisher=null,redisSubscriber=null,redisReady=null;
+function scheduleBackgroundTask(task) { if(waitUntil)waitUntil(task); }
 async function initializeRedis(){
   if(!REDIS_URL)return;
   if(!redisReady)redisReady=(async()=>{
@@ -165,10 +167,11 @@ function generateAiCommentary(ball) {
       if(line){ball.commentary=line.replace(/[\r\n]+/g,' ').slice(0,240);await persist();publish({type:'commentary',matchId:ball.matchId,seq:ball.seq,commentary:ball.commentary});}
     } catch(error) { console.error('AI commentary fallback:',error.message); }
   })();
+  scheduleBackgroundTask(task);
   commentaryQueue=Promise.allSettled([commentaryQueue,task]).then(()=>{});
   return task;
 }
-function emitBall(input={}) {
+async function emitBall(input={}) {
   const innings=db.match.innings,previous=[...db.balls].reverse().find(item=>item.innings===innings);let over=previous?.over||1,ball=previous?.ball||0;
   const legal=!input.wide&&!input.noBall;
   if(legal){ball++;if(ball>6){over++;ball=1;}}
@@ -176,7 +179,8 @@ function emitBall(input={}) {
   const wicket=typeof input.wicket==='boolean'?input.wicket:db.nextSeq%31===0;
   const delivery={seq:db.nextSeq++,matchId:'demo',innings,over,ball,batter:String(input.batter||(db.match.batting==='India'?'S. Gill':'M. Marsh')).slice(0,80),bowler:String(input.bowler||(db.match.bowling==='Australia'?'P. Cummins':'J. Bumrah')).slice(0,80),runs:wicket?0:runs,extras:{wide:!!input.wide,noBall:!!input.noBall},totalRuns:(wicket?0:runs)+(input.wide?1:0),wicket,dismissal:wicket?'caught':'',commentary:'',createdAt:new Date().toISOString()};
   delivery.commentary=fallbackCommentary(delivery);db.balls.push(delivery);scorePredictions(delivery.innings,delivery.over);
-  publish({type:'ball',...delivery,score:score(delivery.innings)});generateAiCommentary(delivery);persist().catch(error=>console.error('persist:',error));advanceInningsIfNeeded();return delivery;
+  publish({type:'ball',...delivery,score:score(delivery.innings)});generateAiCommentary(delivery);
+  const save=persist(),advance=advanceInningsIfNeeded();await Promise.all([save,advance]);return delivery;
 }
 function scorePredictions(innings,over) {
   const completed=db.balls.filter(item=>item.innings===innings&&item.over===over);
@@ -194,16 +198,17 @@ function inningsHighlights(innings){
   return [`${db.match.batting} finished on ${s.runs}/${s.wickets} in ${s.overs} overs.`,top?`${top[0]} top-scored with ${top[1]} runs.`:'No batter scored in the stored innings.',bowler?`${bowler[0]} took ${bowler[1]} wicket${bowler[1]===1?'':'s'}.`:'No wickets fell in the stored innings.'];
 }
 function summarizeInnings(innings){
-  if(db.inningsSummaries.some(item=>item.innings===innings))return;
+  if(db.inningsSummaries.some(item=>item.innings===innings))return Promise.resolve();
   const summary={id:crypto.randomUUID(),matchId:'demo',innings,highlights:inningsHighlights(innings),createdAt:new Date().toISOString()};
-  db.inningsSummaries.push(summary);persist().catch(error=>console.error('summary persist:',error));publish({type:'innings-summary',matchId:'demo',summary});
-  if(GEMINI_KEY){const data={innings,score:score(innings),balls:db.balls.filter(item=>item.innings===innings).map(({over,ball,batter,bowler,runs,totalRuns,wicket})=>({over,ball,batter,bowler,runs,totalRuns,wicket}))};gemini(`Return JSON array of exactly 3 concise factual highlights for this completed innings. Use only supplied data, no invented details or statistics. Data: ${JSON.stringify(data)}`,{maxOutputTokens:120}).then(raw=>{const highlights=JSON.parse((raw||'').replace(/^```(?:json)?\s*|\s*```$/g,''));if(Array.isArray(highlights)&&highlights.length===3&&highlights.every(x=>typeof x==='string'&&x.length<180)){summary.highlights=highlights;persist().catch(()=>{});publish({type:'innings-summary',matchId:'demo',summary});}}).catch(error=>console.error('AI innings summary fallback:',error.message));}
+  db.inningsSummaries.push(summary);const save=persist();publish({type:'innings-summary',matchId:'demo',summary});
+  if(GEMINI_KEY){const data={innings,score:score(innings),balls:db.balls.filter(item=>item.innings===innings).map(({over,ball,batter,bowler,runs,totalRuns,wicket})=>({over,ball,batter,bowler,runs,totalRuns,wicket}))};const task=gemini(`Return JSON array of exactly 3 concise factual highlights for this completed innings. Use only supplied data, no invented details or statistics. Data: ${JSON.stringify(data)}`,{maxOutputTokens:120}).then(async raw=>{const highlights=JSON.parse((raw||'').replace(/^```(?:json)?\s*|\s*```$/g,''));if(Array.isArray(highlights)&&highlights.length===3&&highlights.every(x=>typeof x==='string'&&x.length<180)){summary.highlights=highlights;await persist();publish({type:'innings-summary',matchId:'demo',summary});}}).catch(error=>console.error('AI innings summary fallback:',error.message));scheduleBackgroundTask(task);}
+  return save;
 }
 function advanceInningsIfNeeded(){
-  const s=score(db.match.innings);if(s.legalBalls<120&&s.wickets<10)return;
-  const ended=db.match.innings;summarizeInnings(ended);
+  const s=score(db.match.innings);if(s.legalBalls<120&&s.wickets<10)return Promise.resolve();
+  const ended=db.match.innings,summarySave=summarizeInnings(ended);
   db.match.innings=ended>=2?1:ended+1;db.match.batting=ended>=2?'India':db.match.away;db.match.bowling=ended>=2?'Australia':db.match.home;db.match.target=ended===1?s.runs+1:null;
-  if(ended>=2)db.match.status='live';persist().catch(error=>console.error('innings advance:',error));
+  if(ended>=2)db.match.status='live';return Promise.all([summarySave,persist()]);
 }
 function matchFacts(question) {
   const innings=db.match.innings,balls=db.balls.filter(item=>item.innings===innings),current=score(innings),totals={};
@@ -244,7 +249,7 @@ async function getBalls(since) {
   if(!latest||Date.now()-Date.parse(latest.createdAt)>=3000){
     let shouldEmit=true;
     if(redisPublisher?.isReady)shouldEmit=!!(await redisPublisher.set('krikbuzz:demo-simulator-leader',INSTANCE_ID,{NX:true,PX:2800}));
-    if(shouldEmit)emitBall();
+    if(shouldEmit)await emitBall();
   }
   return db.balls.filter(ball=>ball.seq>since);
 }
@@ -309,7 +314,7 @@ async function api(req,res,url) {
   }
   if(action==='simulate'&&req.method==='POST'){
     const user=auth(req);if(user.role!=='admin')return json(res,403,{error:'Admin role required'});
-    const input=await body(req);return json(res,201,{ball:emitBall(input)});
+    const input=await body(req);return json(res,201,{ball:await emitBall(input)});
   }
   return json(res,404,{error:'Not found'});
 }
@@ -331,13 +336,13 @@ wss.on('connection',async(ws,req,url)=>{
   const parsed=Number(url.searchParams.get('since')||0),since=Number.isFinite(parsed)?Math.max(0,parsed):0;
   for(const ball of db.balls.filter(item=>item.seq>since))ws.send(JSON.stringify({type:'ball',...ball,score:score(ball.innings)}));
   clients.add(ws);ws.on('close',()=>clients.delete(ws));
-  if(!simulatorTimer){simulatorTimer=setInterval(async()=>{if(!clients.size)return;try{if(redisPublisher?.isReady){const leader=await redisPublisher.set('krikbuzz:demo-simulator-leader',INSTANCE_ID,{NX:true,PX:2800});if(!leader)return;}emitBall();}catch(error){console.error('Live simulator:',error.message);}},3000);simulatorTimer.unref();}
+  if(!simulatorTimer){simulatorTimer=setInterval(async()=>{if(!clients.size)return;try{if(redisPublisher?.isReady){const leader=await redisPublisher.set('krikbuzz:demo-simulator-leader',INSTANCE_ID,{NX:true,PX:2800});if(!leader)return;}await emitBall();}catch(error){console.error('Live simulator:',error.message);}},3000);simulatorTimer.unref();}
 });
 let simulatorTimer=null;
 
 function start({simulate=true}={}) {
   if(GEMINI_KEY)console.log(`Gemini AI enabled with model ${GEMINI_MODEL}`);
-  if(simulate){if(!db.balls.length)emitBall();if(!simulatorTimer)simulatorTimer=setInterval(()=>emitBall(),3000);simulatorTimer.unref();}
+  if(simulate){if(!db.balls.length)emitBall().catch(error=>console.error('Live simulator:',error.message));if(!simulatorTimer)simulatorTimer=setInterval(()=>emitBall().catch(error=>console.error('Live simulator:',error.message)),3000);simulatorTimer.unref();}
   server.listen(PORT,()=>console.log(`Krikbuzz Live listening on http://localhost:${PORT}`));return server;
 }
 if(require.main===module)start();

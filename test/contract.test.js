@@ -85,3 +85,15 @@ test('one simulated ball fans out to 50 clients in under one second',async()=>{
     const sequences=await Promise.all(deliveries);assert.ok(sequences.every(seq=>seq===result.data.ball.seq));
   } finally {for(const socket of clients)socket.close();}
 });
+test('feed and manual simulation persist deliveries before responding',async()=>{
+  const originalWriteFile=fs.promises.writeFile;let writeCompleted=false;
+  fs.promises.writeFile=async function(...args){await new Promise(resolve=>setTimeout(resolve,25));const result=await originalWriteFile.apply(this,args);writeCompleted=true;return result;};
+  try{
+    app.db.balls.at(-1).createdAt=new Date(Date.now()-4000).toISOString();
+    const feed=await request(`/api/matches/demo/balls?since=${app.db.nextSeq-1}`);
+    assert.equal(feed.status,200);assert.ok(feed.data.balls.length);assert.equal(writeCompleted,true);
+    writeCompleted=false;
+    const simulated=await request('/api/matches/demo/simulate',{method:'POST',token:admin.token,body:{runs:1,wicket:false}});
+    assert.equal(simulated.status,201);assert.equal(writeCompleted,true);
+  }finally{fs.promises.writeFile=originalWriteFile;}
+});
