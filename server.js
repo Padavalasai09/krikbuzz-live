@@ -32,8 +32,8 @@ let db=initial();
 try { if (!DATABASE_URL&&fs.existsSync(STORE)) db={...initial(),...JSON.parse(fs.readFileSync(STORE,'utf8'))}; }
 catch (error) { console.error(`Could not read ${STORE}:`,error.message); }
 
-const pool=DATABASE_URL?new Pool({connectionString:DATABASE_URL,ssl:process.env.PGSSLMODE==='disable'?false:{rejectUnauthorized:false},max:Number(process.env.PGPOOL_MAX||(process.env.VERCEL?1:5)),connectionTimeoutMillis:8_000,idleTimeoutMillis:Number(process.env.PGPOOL_IDLE_TIMEOUT_MS||(process.env.VERCEL?1_000:30_000))}):null;
-let storeReady=null,storeBaseline=null;
+const pool=DATABASE_URL?new Pool({connectionString:DATABASE_URL,ssl:process.env.PGSSLMODE==='disable'?false:{rejectUnauthorized:false},max:Number(process.env.PGPOOL_MAX||(process.env.VERCEL?1:5)),connectionTimeoutMillis:8_000,idleTimeoutMillis:Number(process.env.PGPOOL_IDLE_TIMEOUT_MS||(process.env.VERCEL?10_000:30_000)),idle_in_transaction_session_timeout:15_000}):null;
+let storeReady=null,storeBaseline=null,storeRefreshPromise=null,storeRefreshedAt=0;
 const clone=value=>JSON.parse(JSON.stringify(value));
 function mergeById(current,baseline,next) {
   const key=item=>item.id??item.seq;
@@ -62,11 +62,16 @@ async function initializeStore() {
   })().catch(error=>{storeReady=null;throw error;});
   await storeReady;
 }
-async function refreshStore() {
+async function refreshStore(cacheMs=0) {
   await initializeStore();
   if(!pool)return;
-  const {rows}=await pool.query('SELECT payload FROM krikbuzz_app_state WHERE id=1');
-  if(rows[0]){Object.assign(db,{...initial(),...rows[0].payload});storeBaseline=clone(db);}
+  if(storeRefreshPromise){await storeRefreshPromise;return;}
+  if(cacheMs>0&&Date.now()-storeRefreshedAt<cacheMs)return;
+  storeRefreshPromise=pool.query('SELECT payload FROM krikbuzz_app_state WHERE id=1').then(({rows})=>{
+    if(rows[0]){Object.assign(db,{...initial(),...rows[0].payload});storeBaseline=clone(db);}
+    storeRefreshedAt=Date.now();
+  }).finally(()=>{storeRefreshPromise=null;});
+  await storeRefreshPromise;
 }
 
 let writeQueue=Promise.resolve();
@@ -76,13 +81,18 @@ function persist() {
     if(pool){
       await initializeStore();
       const client=await pool.connect();
+      let discardClient;
       try {
         await client.query('BEGIN');await client.query('SELECT id FROM krikbuzz_app_state WHERE id=1 FOR UPDATE');
         const {rows}=await client.query('SELECT payload FROM krikbuzz_app_state WHERE id=1');
         const merged=mergeState(rows[0].payload,baseline,snapshot);
         await client.query('UPDATE krikbuzz_app_state SET payload=$1::jsonb,updated_at=now() WHERE id=1',[JSON.stringify(merged)]);
-        await client.query('COMMIT');storeBaseline=clone(merged);
-      } catch(error) { await client.query('ROLLBACK');throw error; } finally { client.release(); }
+        await client.query('COMMIT');storeBaseline=clone(merged);storeRefreshedAt=0;
+      } catch(error) {
+        try { await client.query('ROLLBACK'); }
+        catch(rollbackError) { discardClient=rollbackError;console.error('Postgres rollback failed:',rollbackError.message); }
+        throw error;
+      } finally { client.release(discardClient); }
       return;
     }
     const content=JSON.stringify(snapshot,null,2);
@@ -241,7 +251,7 @@ async function getBalls(since) {
 
 async function api(req,res,url) {
   const route=url.pathname;if(req.method==='OPTIONS')return json(res,204,{});
-  await refreshStore();await initializeRedis();
+  await refreshStore(req.method==='GET'&&route!=='/api/health'?500:0);await initializeRedis();
   if(route==='/api/health'&&req.method==='GET')return json(res,200,{status:'ok'});
   if(route==='/api/bootstrap'&&req.method==='GET'){
     const parsed=Number(url.searchParams.get('since')||0),since=Number.isFinite(parsed)?Math.max(0,parsed):0;
