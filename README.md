@@ -1,4 +1,4 @@
-# Krikbuzz Live
+﻿# Krikbuzz Live
 
 A mobile-first cricket match centre with a continuously simulated `demo` match, live scoreboard, ball feed, fan predictions, leaderboard, chat and Ask the Match. Requires Node.js 20 or newer.
 
@@ -18,7 +18,9 @@ Open `http://localhost:3001`. The simulator emits a delivery every three seconds
 | Variable | Purpose |
 | --- | --- |
 | `PORT` | HTTP port (default `3001`) |
-| `DATA_FILE` | Persistent JSON store path (default `./data.json`) |
+| `DATA_FILE` | Local JSON store path (default `./data.json`; used when `DATABASE_URL` is unset) |
+| `DATABASE_URL` | Optional Postgres connection; stores shared app state durably |
+| `REDIS_URL` | Optional Redis connection for cross-instance WebSocket fan-out, chat rate limits, and simulator leader election |
 | `JWT_SECRET` | Signing secret; set a long random value outside local development |
 | `ADMIN_EMAIL` | Email address granted the admin role at signup; set before creating that account |
 | `GEMINI_API_KEY` | Enables Gemini-backed ball commentary, match Q&A and chat moderation |
@@ -34,8 +36,9 @@ When no Gemini key is configured or Gemini quota is exhausted, ball commentary a
 | Signup, login, and admin-only simulation | Ready | Passwords use `scrypt`; set `ADMIN_EMAIL` before creating the admin account. |
 | Ball replay, predictions, leaderboard, and chat | Ready | Contract tests cover these flows. |
 | Ask the Match, AI commentary, and moderation | Ready with fallback | Gemini requires `GEMINI_API_KEY`; deterministic/keyword fallbacks work without it. |
-| WebSocket live updates | Ready locally; hosting-dependent | Local server supports `/ws`. Vercel's function hosting and upgrade support must be checked on the deployed project. |
-| Durable hosted data | Not configured | The built-in JSON store is suitable for a single local process. Vercel's `/tmp` is ephemeral and instance-local; use a shared database before relying on production accounts or match state. |
+| WebSocket live updates | Implemented | `/ws` replays missed sequence-numbered balls before live fan-out; Redis pub/sub is enabled when `REDIS_URL` is configured. |
+| Durable hosted data | Optional; configure `DATABASE_URL` | Postgres-backed shared state is enabled when configured. Without it, JSON file storage is used (and Vercel `/tmp` is ephemeral). |
+| Innings summaries | Implemented | Three stored factual highlights per completed innings; Gemini can refine the lines asynchronously. |
 
 ## Test logins
 
@@ -43,15 +46,15 @@ There are no shared or hard-coded production credentials. Create an account with
 
 ## Contract
 
-- `GET /api/health` → `{ "status": "ok" }`
+- `GET /api/health` â†’ `{ "status": "ok" }`
 - `POST /api/auth/signup` `{email,password,name}` and `POST /api/auth/login` `{email,password}`
 - `GET /api/matches`
-- `GET /api/matches/:id/balls?since=<seq>` → sequenced replay
-- `WS /ws?matchId=demo&since=<seq>` → ordered replay then live `ball` messages
+- `GET /api/matches/:id/balls?since=<seq>` â†’ sequenced replay
+- `WS /ws?matchId=demo&since=<seq>` â†’ ordered replay then live `ball` messages
 - `POST /api/matches/:id/predictions` `{innings,over,bucket}`
 - `GET /api/matches/:id/leaderboard`
 - `GET /api/matches/:id/chat` and `POST /api/matches/:id/chat` `{text}`
-- `POST /api/matches/:id/ask` `{question}` → `{ "answer": "..." }`
+- `POST /api/matches/:id/ask` `{question}` â†’ `{ "answer": "..." }`
 - `POST /api/matches/:id/simulate` (admin only)
 
 Passwords use scrypt and sessions are signed bearer tokens. Predictions are unique per fan/innings/over, lock once an over starts, and score 10/3/0 after their over. Chat is rate-limited to five messages per ten seconds per account. The browser persists its last sequence and reconnects with it; the server sends all missed deliveries before registering the socket for live broadcasts.
@@ -74,6 +77,8 @@ The Node test suite covers the health/client endpoints, authentication and roles
 
 ## Deployment
 
-Vercel serves `public/` as static output and routes API requests to Node.js functions under `api/`. Set secrets in Vercel Project Settings → Environment Variables. The Vercel JSON store is only a temporary demo fallback; it is not durable or shared between function instances. Use a persistent database for hosted accounts, chat, predictions, or match state. `Dockerfile` stores runtime data under `/data`; mount persistent storage there. For multi-instance/high-volume deployments, move rate limiting to Redis, use Redis pub/sub for socket fan-out, and elect one simulator leader. The demo server is not designed for 100,000 concurrent clients or multi-process file writes.
+Vercel serves `public/` as static output and routes API requests to Node.js functions under `api/`. Set secrets in Vercel Project Settings â†’ Environment Variables. Configure `DATABASE_URL` for durable shared Postgres state and `REDIS_URL` for multi-instance pub/sub, distributed chat rate limits, and simulator leader election. Without a database URL, the Vercel JSON fallback is ephemeral. On Vercel the demo simulator runs while a WebSocket fan is connected; use an always-on worker for an uninterrupted no-viewer background loop. `Dockerfile` stores runtime data under `/data`; mount persistent storage there.
 
 The app is an installable PWA and caches the app shell plus the last fetched match payload for offline scorecard viewing. Voice Ask uses the browser's speech recognition support when available.
+
+

@@ -1,46 +1,47 @@
-# Architecture
+﻿# Architecture
 
 ## Runtime overview
 
 ```mermaid
 flowchart LR
-  Browser[Browser: static PWA] -->|HTTP /api/*| Router[Vercel API function routes]
-  Browser <-->|WebSocket /ws| WS[Vercel WebSocket function route]
-  Router --> Core[server.js: API and domain logic]
+  Browser[Mobile-first PWA] -->|HTTP /api/*| API[Vercel function adapters]
+  Browser <-->|WebSocket /ws; since sequence| WS[WebSocket hub]
+  API --> Core[server.js domain/API]
   WS --> Core
-  Core --> Store[(JSON store)]
-  Core -->|Optional generateContent| Gemini[Google Gemini API]
-  Local[Local Node HTTP server] --> Core
-  Local -->|WebSocket upgrade| WSCore[ws package]
-  WSCore --> Core
+  Core -->|DATABASE_URL| PG[(Postgres shared state)]
+  Core -->|REDIS_URL pub/sub + leader lock| Redis[(Redis)]
+  Core -->|optional generateContent| Gemini[Google Gemini]
+  Core -->|local fallback| JSON[(Atomic JSON file)]
+  Worker[Always-on local/worker simulator] --> Core
 ```
 
-The browser is served from `public/`. In local mode, `server.js` owns the HTTP listener, WebSocket upgrade, and optional three-second demo simulator. On Vercel, files under `api/` export function handlers and delegate HTTP handling to the same server request listener. The `/ws` rewrite targets `api/ws.js`.
+The browser is served from `public/`. Local `server.js` owns HTTP, WebSocket, and a three-second simulator. On Vercel, files under `api/` are thin adapters to the same HTTP handler; `/ws` rewrites to `api/ws.js`. The hosted demo timer is started while a WebSocket fan is connected. A continuously running background simulator with no viewers needs an always-on worker because request-driven functions can be suspended.
 
 ## Data model
 
-The demo store is one JSON document with these top-level collections/values:
+The app persists one state document. Local mode writes it atomically as JSON. With `DATABASE_URL`, Postgres stores it in `krikbuzz_app_state` and uses a row lock to merge writes from instances. The document contains:
 
 | Field | Contents | Important relationships |
 | --- | --- | --- |
-| `users` | ID, display name, email, role, scrypt salt/hash, creation time | Email is checked for uniqueness at signup. Roles are `fan` or `admin`. |
-| `balls` | Sequenced delivery, innings/over/ball, batter/bowler, runs/extras, wicket, commentary, timestamp | `seq` is monotonic; feeds replay deliveries after a client-provided sequence. |
-| `predictions` | User ID/name, innings, over, bucket, points, creation time | One prediction per user/innings/over; scoring is 10/3/0 after an over completes. |
-| `chat` | Match ID, user ID/name, text, creation time | Read feed is limited to the most recent 100 messages. |
-| `match` | Match ID, status, teams, venue, format, innings, batting/bowling, target | Current scoreboard is derived from the `balls` collection. |
-| `nextSeq` | Next ball sequence number | Advanced when a delivery is emitted. |
+| `users` | ID, name, email, role, scrypt salt/hash, creation time | Roles are `fan` or `admin`; signup assigns admin only to configured `ADMIN_EMAIL`. |
+| `balls` | Global sequence, innings/over/ball, batter/bowler, runs/extras, wicket, commentary | Increasing sequence supports ordered replay after client `since`. Legal-ball count excludes wides/no-balls. |
+| `predictions` | User ID/name, innings, over, bucket, points | Unique per user/innings/over; locked after an over starts; scores 10/3/0. |
+| `chat` | Match ID, user ID/name, text, creation time | Five messages per ten seconds; Redis-backed when configured. |
+| `inningsSummaries` | Innings and three highlights | Factual fallback is immediate; Gemini refinement is asynchronous. |
+| `match` | Teams, venue, format, innings, batting/bowling, target | Scoreboard derives from stored balls. |
+| `nextSeq` | Next global delivery sequence | Increased per delivery. |
 
-The persisted file is written through a serialized promise queue and a temporary-file rename. This protects local single-process writes from partial-file updates; it is not a multi-process transaction system.
+## Realtime and simulator
 
-## Trade-offs and limits
+A reconnecting WebSocket receives every stored delivery with `seq > since` in ascending sequence order before it is added to that instance's live-client set. Live balls are published locally and, when `REDIS_URL` is configured, through the `krikbuzz:events` Redis channel to other instances. Redis also carries chat/prediction events. A Redis key with a short lease elects one connected instance to emit demo balls. Without Redis, one process is supported. The browser persists its last processed sequence and reconnects from there.
 
-- **Small demo footprint:** built-in Node HTTP server, `ws`, and a JSON file keep local setup simple. A relational/shared database is the next step for durable hosted data.
-- **Vercel serverless:** functions may scale across instances and `/tmp` does not provide durable shared state. The current JSON store must not be treated as production persistence. The local timer simulator does not run continuously in request-driven functions.
-- **Live transport:** local WebSocket support is implemented using `ws`. Hosted WebSocket upgrade behavior depends on the Vercel runtime and plan; use a managed realtime service or polling if the deployment does not retain upgrades.
-- **AI:** Gemini is optional and server-side. Deterministic answers/commentary and keyword moderation keep core demo flows available without a key or when the model request fails.
-- **Security:** passwords are scrypt-hashed and JWT-like bearer sessions are HMAC-signed. The built-in file store, in-memory rate limiting, and single-process assumptions are intentionally demo-scale.
-- **Scale:** use a shared database, distributed rate limit storage, shared pub/sub for fan-out, and a single simulator leader before running multiple application instances.
+## Trade-offs
+
+- The single JSONB state document keeps this demo small and permits straightforward persistence, but it is not a normalized high-write production schema. For high-volume production, split users, balls, predictions, and chat into indexed relational tables.
+- Postgres and Redis are optional and must be supplied via environment variables; the Vercel `/tmp` JSON fallback is not durable or shared.
+- Gemini is server-side and optional. Ball commentary and summaries never block ball publication; deterministic data-backed output remains available if model calls fail. Q&A only answers from stored facts, validates generated names/numbers, and otherwise returns a data-limit response.
+- Passwords use scrypt and bearer tokens are HMAC signed. Set a strong `JWT_SECRET` in hosted environments.
 
 ## API surface
 
-The public route names and request contracts are documented in [README.md](./README.md#contract). Vercel's files under `api/` are thin adapters; domain rules remain in `server.js` so local and hosted HTTP behavior share one implementation.
+The exact route names and payloads are documented in [README.md](./README.md#contract). Vercel's `api/` files are adapters; domain rules remain in `server.js` so local and hosted HTTP behavior share one implementation.
