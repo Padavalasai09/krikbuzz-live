@@ -2,6 +2,8 @@
 
 A mobile-first cricket match centre with a continuously simulated `demo` match, live scoreboard, ball feed, fan predictions, leaderboard, chat and Ask the Match. Requires Node.js 20 or newer.
 
+**Live demo:** [krikbuzz-live-pi-jet.vercel.app](https://krikbuzz-live-pi-jet.vercel.app/)
+
 ## Run locally
 
 ```sh
