@@ -36,8 +36,9 @@ const pool=DATABASE_URL?new Pool({connectionString:DATABASE_URL,ssl:process.env.
 let storeReady=null,storeBaseline=null;
 const clone=value=>JSON.parse(JSON.stringify(value));
 function mergeById(current,baseline,next) {
-  const values=new Map(current.map(item=>[item.id,item]));
-  const baseById=new Map(baseline.map(item=>[item.id,item])),nextById=new Map(next.map(item=>[item.id,item]));
+  const key=item=>item.id??item.seq;
+  const values=new Map(current.map(item=>[key(item),item]));
+  const baseById=new Map(baseline.map(item=>[key(item),item])),nextById=new Map(next.map(item=>[key(item),item]));
   for(const [id,oldItem] of baseById){if(!nextById.has(id))values.delete(id);else if(JSON.stringify(nextById.get(id))!==JSON.stringify(oldItem))values.set(id,nextById.get(id));}
   for(const [id,item] of nextById)if(!baseById.has(id))values.set(id,item);
   return [...values.values()];
@@ -321,4 +322,4 @@ function start({simulate=true}={}) {
   server.listen(PORT,()=>console.log(`Krikbuzz Live listening on http://localhost:${PORT}`));return server;
 }
 if(require.main===module)start();
-module.exports={server,db,api,score,emitBall,scorePredictions,answerQuestion,moderateMessage,start,persist};
+module.exports={server,db,api,score,emitBall,scorePredictions,answerQuestion,moderateMessage,start,persist,mergeState};

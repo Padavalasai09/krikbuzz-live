@@ -27,6 +27,12 @@ test('health and static client endpoints respond',async()=>{
   assert.deepEqual((await request('/api/health')).data,{status:'ok'});
   const page=await fetch(`${base}/`);assert.equal(page.status,200);assert.match(await page.text(),/Krikbuzz Live/);
 });
+test('shared-state merge retains every ball by sequence',()=>{
+  const baseline={users:[],balls:[{seq:1,matchId:'demo'}],predictions:[],chat:[],inningsSummaries:[],nextSeq:2,match:{id:'demo',innings:1}};
+  const next={...baseline,balls:[...baseline.balls,{seq:2,matchId:'demo'}],nextSeq:3};
+  const merged=app.mergeState(baseline,baseline,next);
+  assert.deepEqual(merged.balls.map(ball=>ball.seq),[1,2]);
+});
 test('signup/login and admin-only simulation enforce roles',async()=>{
   assert.equal(fan.user.role,'fan');assert.equal(admin.user.role,'admin');
   assert.equal((await request('/api/auth/login',{method:'POST',body:{email:'fan@example.test',password:'fan-password-123'}})).status,200);
